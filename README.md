@@ -71,6 +71,29 @@ cargo build --release
 
 ---
 
+## 📊 Benchmark against ripgrep
+
+Real numbers, not a pitch. Corpus: the Linux 6.12 source tree (93,210 files, 1.7 GB) on Windows 11, Core i5-12450HX, 16 GB RAM, warm file cache. Times are the mean of 6 runs after 2 warmups with [hyperfine](https://github.com/sharkdp/hyperfine). `bh` ran with `--no-index`, so this is scan against scan.
+
+| Query | Matching lines | `bh` 0.1.3 | `rg` 15.1.0 |
+| :--- | ---: | ---: | ---: |
+| Literal `EXPORT_SYMBOL_GPL` | 20,181 | 1.30 s | 1.20 s |
+| Case-insensitive `kmalloc` | 8,373 | 1.27 s | 1.21 s |
+| Regex `[a-z_]+_unlock_irq\w*` | 26,091 | 1.52 s | 1.19 s |
+| List files (`--files`) | 93,210 files | 340 ms | 239 ms |
+
+Both tools returned the same per-file counts on every query. ripgrep wins each one, by 5% to 8% on literals and 27% on the regex.
+
+The index does not help on a tree this size yet. With a built index, a default search for a rare symbol took about 12 s against 1.2 s for a plain scan, because the index is loaded whole and the tree is still walked to check freshness. Index lookups also match whole words, so a hit inside a longer identifier can be missed. Use `--no-index` when you need every match.
+
+Reproduce it:
+
+```bash
+hyperfine -N --warmup 2 --runs 6 "bh --no-index EXPORT_SYMBOL_GPL ." "rg EXPORT_SYMBOL_GPL ."
+```
+
+---
+
 ## 📖 Practical Usage Guide
 
 ### 1. Content Search

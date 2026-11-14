@@ -94,11 +94,7 @@ impl Index {
             if !meta.is_file() {
                 continue;
             }
-            let rel = abs
-                .strip_prefix(&root_abs)
-                .unwrap_or(abs)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let Some(rel) = rel_under(root, &root_abs, abs) else { continue };
             let mtime = meta.modified().ok().map(ts).unwrap_or(0);
             cur.push((rel, meta.len(), mtime));
         }
@@ -205,6 +201,7 @@ impl Index {
         store.files.len()
     }
 
+    #[allow(dead_code)]
     pub fn entry_path(&self, store: &Serialized, id: u32) -> PathBuf {
         let rel = store.files.get(id as usize).map(|e| e.rel.as_str()).unwrap_or("");
         PathBuf::from(&store.root).join(rel)
@@ -262,7 +259,35 @@ fn absolutize(p: &Path) -> String {
                 .join(p)
         }
     });
-    abs.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string()
+    norm_path(&abs)
+}
+
+/// A path as a comparable string: forward slashes, no Windows verbatim
+/// prefix, no trailing slash. `canonicalize` on Windows returns verbatim
+/// paths, and comparing those against plain ones never matches.
+pub fn norm_path(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    s.trim_end_matches('/').to_string()
+}
+
+/// The path of `file` relative to the index root, with forward slashes.
+/// `file` may be spelled the way the user gave the root (`./src/a.rs` under
+/// `.`) or as an absolute path under `root_abs`.
+pub fn rel_under(root: &Path, root_abs: &str, file: &Path) -> Option<String> {
+    if let Ok(rel) = file.strip_prefix(root) {
+        let rel = norm_path(rel);
+        if !rel.is_empty() {
+            return Some(rel);
+        }
+    }
+    let abs = norm_path(file);
+    let (head, tail) = abs.split_at_checked(root_abs.len())?;
+    let same_root = if cfg!(windows) { head.eq_ignore_ascii_case(root_abs) } else { head == root_abs };
+    if same_root && tail.starts_with('/') && tail.len() > 1 {
+        return Some(tail[1..].to_string());
+    }
+    None
 }
 
 fn build_abs(root: &str, rel: &str) -> PathBuf {
@@ -276,4 +301,34 @@ pub fn fnv1a(s: &str) -> u64 {
         h = h.wrapping_mul(0x100000001b3);
     }
     h
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn norm_path_drops_verbatim_prefix_and_backslashes() {
+        assert_eq!(norm_path(Path::new(r"\\?\C:\work\repo\")), "C:/work/repo");
+        assert_eq!(norm_path(Path::new("/home/dev/repo/")), "/home/dev/repo");
+    }
+
+    #[test]
+    fn rel_under_handles_the_roots_own_spelling() {
+        let rel = rel_under(Path::new("."), "C:/work/repo", Path::new("./src/main.rs"));
+        assert_eq!(rel.as_deref(), Some("src/main.rs"));
+    }
+
+    #[test]
+    fn rel_under_matches_canonical_windows_paths() {
+        // canonicalize() on Windows yields a verbatim path, the stored root is C:/...
+        let file = Path::new(r"\\?\C:\work\repo\src\main.rs");
+        let rel = rel_under(Path::new("."), "C:/work/repo", file);
+        assert_eq!(rel.as_deref(), Some("src/main.rs"));
+    }
+
+    #[test]
+    fn rel_under_rejects_files_outside_the_root() {
+        assert_eq!(rel_under(Path::new("."), "C:/work/repo", Path::new("C:/work/repo2/a.rs")), None);
+        assert_eq!(rel_under(Path::new("."), "C:/work/repo", Path::new("C:/work/repo")), None);
+    }
 }

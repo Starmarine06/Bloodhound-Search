@@ -119,11 +119,7 @@ impl<'a> Walker<'a> {
     }
 
     fn key(&self, p: &Path) -> PathBuf {
-        if self.index_query && self.store.is_some() {
-            std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-        } else {
-            p.to_path_buf()
-        }
+        p.to_path_buf()
     }
 
     /// Pure display path for an absolute path (keeps the user's root text).
@@ -146,10 +142,10 @@ impl<'a> Walker<'a> {
         abs_clean.to_string()
     }
 
+    /// Path of a walked file relative to the indexed root (the first root),
+    /// or None when the file lives under another root.
     fn rel_to_root(&self, abs: &Path, root_canon: &str) -> Option<String> {
-        abs.strip_prefix(Path::new(root_canon))
-            .ok()
-            .map(|r| r.to_string_lossy().replace('\\', "/").to_string())
+        crate::index::rel_under(&self.roots[0], root_canon, abs)
     }
 
     /// Walk every matching file, dispatching each to `process`. Also collects
@@ -188,14 +184,16 @@ impl<'a> Walker<'a> {
             }
         }
 
-        let mut candidates: Option<HashSet<PathBuf>> = None;
+        let mut candidates: Option<HashSet<String>> = None;
         if self.index_query {
             if let Some(s) = store {
                 let words = self.engine.map(|e| e.query_words()).unwrap_or_default();
                 if let Some(ids) = self.index.candidates(Some(s), &words) {
                     let mut set = HashSet::with_capacity(ids.len());
                     for id in ids {
-                        set.insert(self.index.entry_path(s, id));
+                        if let Some(e) = s.files.get(id as usize) {
+                            set.insert(e.rel.clone());
+                        }
                     }
                     candidates = Some(set);
                 }
@@ -282,6 +280,7 @@ impl<'a> Walker<'a> {
                 break;
             }
 
+            let rel = self.rel_to_root(&abs, &index_root);
             if let Ok(meta) = entry.metadata() {
                 if let Some(max) = self.max_filesize {
                     if meta.len() > max {
@@ -289,7 +288,7 @@ impl<'a> Walker<'a> {
                     }
                 }
                 if self.update_index {
-                    if let Some(rel) = self.rel_to_root(&abs, &index_root) {
+                    if let Some(rel) = rel.clone() {
                         root_files.push(abs.clone());
                         entries_processed += 1;
                         if let Some(_s) = store {
@@ -308,8 +307,9 @@ impl<'a> Walker<'a> {
                 }
             }
 
-            if let Some(set) = &candidates {
-                if !set.contains(&abs) {
+            // Files outside the indexed root are always searched.
+            if let (Some(set), Some(rel)) = (&candidates, &rel) {
+                if !set.contains(rel) {
                     continue;
                 }
             }
