@@ -322,8 +322,13 @@ impl<'a> Walker<'a> {
             }
         }
 
-        // Index update: forced, or the tree drifted from the stored index.
-        if self.update_index && (self.force_index || store.is_none() || stale) {
+        // Index update: only when the tree drifted from the stored index. A forced
+        // run also drops deleted files, but never rewrites an unchanged index.
+        let removed = self.force_index
+            && self.name_re.is_none()
+            && !self.quiet
+            && file_map.len() != root_files.len();
+        if self.update_index && (store.is_none() || stale || removed) {
             if store.is_some() && self.no_index_messages {
                 // silent rebuild
             }
