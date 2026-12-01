@@ -281,6 +281,8 @@ impl<'a> Walker<'a> {
             }
 
             let rel = self.rel_to_root(&abs, &index_root);
+            // True only when the index has seen this exact version of the file.
+            let mut indexed = false;
             if let Ok(meta) = entry.metadata() {
                 if let Some(max) = self.max_filesize {
                     if meta.len() > max {
@@ -299,7 +301,7 @@ impl<'a> Walker<'a> {
                                 .map(|d| d.as_secs() as i64)
                                 .unwrap_or(0);
                             match file_map.get(&rel) {
-                                Some((osz, omt)) if *osz == meta.len() && *omt == ts => {}
+                                Some((osz, omt)) if *osz == meta.len() && *omt == ts => indexed = true,
                                 _ => stale = true,
                             }
                         }
@@ -307,9 +309,9 @@ impl<'a> Walker<'a> {
                 }
             }
 
-            // Files outside the indexed root are always searched.
+            // Files outside the indexed root, new or changed are always searched.
             if let (Some(set), Some(rel)) = (&candidates, &rel) {
-                if !set.contains(rel) {
+                if indexed && !set.contains(rel) {
                     continue;
                 }
             }

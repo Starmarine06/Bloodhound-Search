@@ -176,14 +176,21 @@ impl Index {
         })
     }
 
-    /// Candidate file ids whose content contains every query word, or None if
-    /// the index cannot answer (a word is missing from the postings).
+    /// Candidate file ids whose content contains every query word, also inside
+    /// a longer identifier, or None if no indexed word contains one of them.
     pub fn candidates(&self, store: Option<&Serialized>, words: &[String]) -> Option<Vec<u32>> {
         let store = store?;
         let mut acc: Option<HashSet<u32>> = None;
         for word in words {
-            let ids = store.postings.get(word)?;
-            let cur: HashSet<u32> = ids.iter().copied().collect();
+            let cur: HashSet<u32> = store
+                .postings
+                .iter()
+                .filter(|(key, _)| key.contains(word.as_str()))
+                .flat_map(|(_, ids)| ids.iter().copied())
+                .collect();
+            if cur.is_empty() {
+                return None;
+            }
             acc = Some(match acc {
                 None => cur,
                 Some(a) => a.intersection(&cur).copied().collect(),
@@ -305,6 +312,20 @@ pub fn fnv1a(s: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidates_include_words_inside_longer_identifiers() {
+        let postings = HashMap::from([
+            ("export_symbol_gpl".to_string(), vec![0]),
+            ("__export_symbol_gpl_ns".to_string(), vec![1]),
+            ("unrelated".to_string(), vec![2]),
+        ]);
+        let store = Serialized { version: CURRENT_VERSION, root: String::new(), files: Vec::new(), postings };
+        let index = Index { path: PathBuf::new() };
+        let found = index.candidates(Some(&store), &["export_symbol_gpl".to_string()]);
+        assert_eq!(found, Some(vec![0, 1]));
+        assert_eq!(index.candidates(Some(&store), &["missing".to_string()]), None);
+    }
 
     #[test]
     fn norm_path_drops_verbatim_prefix_and_backslashes() {
